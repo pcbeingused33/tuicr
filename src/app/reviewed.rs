@@ -685,6 +685,14 @@ impl App {
         }
     }
 
+    fn all_hunks_reviewed(&self, file_idx: usize) -> bool {
+        let Some(file) = self.diff_files.get(file_idx) else {
+            return false;
+        };
+        !file.hunks.is_empty()
+            && (0..file.hunks.len()).all(|hunk_idx| self.is_hunk_reviewed(file_idx, hunk_idx))
+    }
+
     pub fn toggle_hunk_reviewed(&mut self) {
         let Some((file_idx, hunk_idx)) = self.hunk_at_cursor() else {
             self.set_warning("Move cursor to a hunk to toggle reviewed");
@@ -703,7 +711,30 @@ impl App {
 
         let reviewed = review.toggle_hunk_reviewed(key);
         self.dirty = true;
+
+        let mut completed_file = false;
+        if reviewed
+            && self.complete_file_on_hunks
+            && self.all_hunks_reviewed(file_idx)
+            && !self.session.is_diff_reviewed(&self.diff_files[file_idx])
+        {
+            let content_hash = self.diff_files[file_idx].content_hash;
+            self.revealed_reviewed_file = None;
+            self.collapse_override.remove(&path);
+            if let Some(review) = self.session.get_file_mut(&path) {
+                review.toggle_diff_reviewed(content_hash);
+            }
+            completed_file = true;
+        }
+
         self.rebuild_annotations();
+
+        if completed_file && !self.file_idx_passes_filter(file_idx) {
+            self.advance_past_hidden_file(file_idx);
+            self.autosave_marks();
+            return;
+        }
+
         let (file_idx, hunk_idx) = if reviewed && self.advance_on_reviewed {
             self.next_unreviewed_hunk(file_idx, hunk_idx)
                 .unwrap_or((file_idx, hunk_idx))
@@ -721,10 +752,14 @@ impl App {
         }
         if let Some(header_line) = self.hunk_header_line(file_idx, hunk_idx) {
             self.diff_state.cursor_line = header_line;
+        } else if completed_file {
+            self.diff_state.cursor_line = self.calculate_file_scroll_offset(file_idx);
         }
         self.ensure_cursor_visible();
 
-        if reviewed {
+        if completed_file {
+            self.set_message("File marked reviewed (all hunks reviewed)");
+        } else if reviewed {
             self.set_message("Hunk marked reviewed");
         } else {
             self.set_message("Hunk marked unreviewed");
